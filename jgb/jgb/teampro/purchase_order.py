@@ -13,11 +13,14 @@ def create_logistics_request_for_purchase_orders(po_names,cargo_type,inventory_d
 		frappe.throw("No Purchase Orders selected.")
 
 	logistics_request = frappe.new_doc("Logistics Request")
-	logistics_request.logistic_type = "Import"
 	logistics_request.po_so = "Purchase Order"
-	total_amount = 0  
+	total_amount = 0
+	purchase_types = set()
 	for po_name in po_names:
 		po = frappe.get_doc("Purchase Order", po_name)
+		if po.docstatus != 1:
+			frappe.throw(f"Logistics can't be created for Purchase Order {po.name} as it is not submitted.")
+		purchase_types.add(po.custom_purchase_type)
 		logistics_request.currency = po.currency
 		logistics_request.conv_rate = po.conversion_rate
 		logistics_request.cargo_type = cargo_type
@@ -106,6 +109,13 @@ def create_logistics_request_for_purchase_orders(po_names,cargo_type,inventory_d
 
 	if not logistics_request.get("product_description"):
 		frappe.throw("All selected Purchase Orders are already fully included in previous Logistics Requests.")
+
+	if len(purchase_types) != 1:
+		frappe.throw("All selected Purchase Orders must have the same Purchase Type.")
+	purchase_type = purchase_types.pop()
+	if purchase_type not in ("Import", "Local"):
+		frappe.throw("Logistics can be created only for Import or Local Purchase Orders.")
+	logistics_request.logistic_type = "Local Purchase" if purchase_type == "Local" else "Import"
 
 	logistics_request.grand_total = total_amount  # Set computed grand total
 	if total_amount>0:

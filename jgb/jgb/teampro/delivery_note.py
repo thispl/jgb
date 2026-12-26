@@ -461,3 +461,39 @@ def send_dn_submission_mail(doc, method):
 		reference_doctype="Delivery Note",
 		reference_name=doc.name
 	)
+
+
+
+
+from frappe.utils import flt
+
+
+def prorate_copied_discount(doc, method):
+	# ERPNext copies the SO's fixed discount_amount whole onto every mapped DN/SI.
+	# On a partial delivery it can exceed the items' value (Grand Total < 0, save
+	# rejected), and even when it saves the full discount is billed again on each
+	# DN/SI. On new SO-linked docs, replace it with the rows' proportional share
+	# (SO Item net_rate already carries the distributed header discount).
+	if doc.is_return or not doc.is_new() or flt(doc.additional_discount_percentage):
+		return
+	if not doc.items or any(not i.so_detail for i in doc.items):
+		return
+	so_items = {
+		r.name: r
+		for r in frappe.db.get_all(
+			"Sales Order Item",
+			filters={"name": ["in", [i.so_detail for i in doc.items]]},
+			fields=["name", "rate", "net_rate"],
+		)
+	}
+	share = sum(
+		flt(i.qty) * (flt(so_items[i.so_detail].rate) - flt(so_items[i.so_detail].net_rate))
+		for i in doc.items
+		if i.so_detail in so_items
+	)
+	if abs(share - flt(doc.discount_amount)) < 0.005:
+		return
+	doc.discount_amount = flt(share, doc.precision("discount_amount"))
+	doc.base_discount_amount = flt(
+		share * flt(doc.conversion_rate), doc.precision("base_discount_amount")
+	)

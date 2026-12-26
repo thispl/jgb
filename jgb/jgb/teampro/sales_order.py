@@ -1981,7 +1981,7 @@ def upload_item_sheet_so(docname, file_url):
 			if t in ("cost of item", "cost of items"):
 				r.value = total_cost_sar
 				doc.custom_cost_of_item = total_cost_sar
-			if (r.title_of_estimation or "").startswith("Freight & Delivery - 5%") and not flt(r.value):
+			if (r.title_of_estimation or "").startswith("Freight & Delivery - 5%") and not flt(r.value) and doc.docstatus != 1:
 				r.percen = 5
 				r.value = total_cost_sar * 5 / 100
 			est += flt(r.value)
@@ -2003,3 +2003,30 @@ def upload_item_sheet_so(docname, file_url):
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "SO Item Sheet Import Failed")
 		return {"status": "error", "message": str(e)}
+
+
+def validate_estimation_rows_after_submit(doc, method):
+	"""Only the 'Freight & Delivery - 5%' estimation row is editable after
+	submission; percen/value on other rows are rejected. 'Cost of Item' value is
+	exempt — margin_calculation rewrites it on every save from the item rollup."""
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+
+	prev = {r.name: r for r in before.get("custom_estimation_details") or []}
+	for row in doc.get("custom_estimation_details") or []:
+		old = prev.get(row.name)
+		if not old:
+			continue
+		title = (row.title_of_estimation or "").lower().strip()
+		if title.startswith("freight & delivery - 5%"):
+			continue
+		for field in ("value", "percen", "value_quotation_currency"):
+			if field == "value" and title in ("cost of item", "cost of items"):
+				continue
+			if flt(row.get(field)) != flt(old.get(field)):
+				frappe.throw(
+					_("Row #{0}: '{1}' cannot be changed after submission — only the Freight & Delivery estimation row is editable.").format(
+						row.idx, row.title_of_estimation
+					)
+				)

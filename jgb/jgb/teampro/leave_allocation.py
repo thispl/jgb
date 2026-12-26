@@ -340,7 +340,7 @@ def _accrue_for_employee(employee, doj, run_date):
 
 @frappe.whitelist()
 def create_update_leave_allocation_new():
-	run_date = getdate(date.today())
+	run_date = getdate(today())
 	employees = frappe.get_all(
 		"Employee",
 		filters={"status": "Active"},

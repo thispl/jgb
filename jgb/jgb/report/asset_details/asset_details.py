@@ -47,6 +47,37 @@ def get_columns():
 			"options": "Employee",
 			"width": 150,
 		},
+		{
+			"label": _("Purchase Invoice"),
+			"fieldname": "purchase_invoice",
+			"fieldtype": "Link",
+			"options": "Purchase Invoice",
+			"width": 150,
+		},
+		{
+			"label": _("Net Purchase Amount"),
+			"fieldname": "gross_purchase_amount",
+			"fieldtype": "Currency",
+			"width": 150,
+		},
+		{
+			"label": _("Purchase Date"),
+			"fieldname": "purchase_date",
+			"fieldtype": "Date",
+			"width": 110,
+		},
+		{
+			"label": _("Depreciation Amount"),
+			"fieldname": "depreciation_amount",
+			"fieldtype": "Currency",
+			"width": 150,
+		},
+		{
+			"label": _("Depreciation Last Date"),
+			"fieldname": "depreciation_last_date",
+			"fieldtype": "Date",
+			"width": 140,
+		},
 	]
 
 
@@ -74,7 +105,8 @@ def get_data(filters):
 		f"""
 		SELECT
 			name, asset_name, item_code, item_name,
-			asset_category, location, custodian
+			asset_category, location, custodian,
+			purchase_invoice, gross_purchase_amount, purchase_date
 		FROM `tabAsset`
 		WHERE 1 = 1 {conditions}
 		ORDER BY name
@@ -83,7 +115,34 @@ def get_data(filters):
 		as_dict=1,
 	)
 
+	depreciation = get_last_depreciation([d.name for d in data])
+
 	for idx, row in enumerate(data, start=1):
 		row["sno"] = idx
+		dep = depreciation.get(row["name"], {})
+		row["depreciation_amount"] = dep.get("depreciation_amount")
+		row["depreciation_last_date"] = dep.get("schedule_date")
 
 	return data
+
+
+def get_last_depreciation(asset_names):
+	if not asset_names:
+		return {}
+
+	# Latest posted schedule row (journal_entry set) per asset;
+	# rows ordered asc so the dict keeps the most recent one.
+	rows = frappe.db.sql(
+		"""
+		SELECT ads.asset, ds.schedule_date, ds.depreciation_amount
+		FROM `tabDepreciation Schedule` ds
+		JOIN `tabAsset Depreciation Schedule` ads
+			ON ads.name = ds.parent AND ads.docstatus = 1
+		WHERE ads.asset IN %(assets)s AND IFNULL(ds.journal_entry, '') != ''
+		ORDER BY ds.schedule_date
+		""",
+		{"assets": asset_names},
+		as_dict=1,
+	)
+
+	return {r.asset: r for r in rows}

@@ -249,21 +249,19 @@ def get_data(args):
 
 	if so_names:
 		invoice_query = """
-			SELECT sii.sales_order, si.name, si.base_grand_total, si.is_return
+			SELECT sii.sales_order, si.name, si.base_grand_total, si.is_return,
+				SUM(ABS(sii.base_amount)) AS so_share
 			FROM `tabSales Invoice` si
 			INNER JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
-			WHERE (
+			WHERE sii.sales_order IN %s AND si.docstatus = 1
 		"""
-		if frappe.db.has_column("Sales Invoice", "sales_order"):
-			invoice_query += "sii.sales_order IN %s OR si.sales_order IN %s) AND si.docstatus = 1"
-			invoice_params = [tuple(so_names), tuple(so_names)]
-		else:
-			invoice_query += "sii.sales_order IN %s) AND si.docstatus = 1"
-			invoice_params = [tuple(so_names)]
+		invoice_params = [tuple(so_names)]
 
 		if account:
 			invoice_query += " AND si.debit_to = %s"
 			invoice_params.append(account)
+
+		invoice_query += " GROUP BY sii.sales_order, si.name"
 
 		invoice_list = frappe.db.sql(invoice_query, tuple(invoice_params), as_dict=True)
 
@@ -318,6 +316,17 @@ def get_data(args):
 		for si in standalone_list:
 			all_invoice_names.add(si.name)
 
+	inv_item_totals = {}
+	if all_invoice_names:
+		for r in frappe.db.sql(
+			"""
+			SELECT parent, SUM(ABS(base_amount)) FROM `tabSales Invoice Item`
+			WHERE parent IN %s GROUP BY parent
+			""",
+			(tuple(all_invoice_names),),
+		):
+			inv_item_totals[r[0]] = flt(r[1])
+
 	payment_map = defaultdict(float)
 	if all_invoice_names:
 		payments = frappe.db.sql(
@@ -357,10 +366,12 @@ def get_data(args):
 		inv_paid = 0.0
 
 		for inv in invs:
+			total = inv_item_totals.get(inv.name)
+			share = flt(inv.so_share) / total if total else 1.0
 			if inv.is_return:
-				credit_notes += abs(flt(inv.base_grand_total))
+				credit_notes += abs(flt(inv.base_grand_total)) * share
 			else:
-				inv_paid += payment_map.get(inv.name, 0.0)
+				inv_paid += payment_map.get(inv.name, 0.0) * share
 
 		so_paid = so_payment_map.get(so.name, 0.0)
 		received = inv_paid + so_paid

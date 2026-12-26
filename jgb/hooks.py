@@ -188,6 +188,9 @@ repost_allowed_doctypes = ["Delivery Note", "Stock Entry"]
 # Hook on document methods and events
 
 doc_events = {
+	"*": {
+		"before_cancel": "jgb.utils.sync_workflow_state_on_cancel",
+	},
 	"Stock Entry": {
 		"validate": "jgb.overrides.set_stock_entry_divisional_accounts",
 		"on_submit": "jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.create_division_reclass",
@@ -264,7 +267,8 @@ doc_events = {
         "on_update_after_submit":["jgb.jgb.doctype.logistics_request.logistics_request.purchase_lr_status_update","jgb.jgb.division_cost_center.sync_gl_cost_center"],
 	},
 	'Purchase Receipt': {
-		"on_submit":["jgb.jgb.teampro.purchase_receipt.update_logistic_request","jgb.jgb.teampro.purchase_receipt.update_excess_qty_pr","jgb.jgb.teampro.purchase_receipt.update_pr_in_lr_submit","jgb.utils.update_pr_status_update","jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.create_division_reclass"],
+		"on_submit":["jgb.jgb.teampro.purchase_receipt.update_logistic_request","jgb.jgb.teampro.purchase_receipt.update_pr_in_lr_submit","jgb.utils.update_pr_status_update","jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.create_division_reclass"],
+		# "jgb.jgb.teampro.purchase_receipt.update_excess_qty_pr" removed — Excess Quantity is reference-only and must not auto-create a Material Receipt
 		"after_insert":["jgb.jgb.teampro.purchase_receipt.update_pr_in_lr_draft","jgb.utils.update_pr_status_ref","jgb.jgb.teampro.purchase_receipt.send_notification_to_sales"],
 		"on_cancel":["jgb.jgb.teampro.purchase_receipt.update_pr_in_lr_cancel","jgb.utils.update_pr_status_update","jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.cancel_division_reclass"],
 		"on_update":["jgb.utils.update_pr_status_update","jgb.jgb.teampro.purchase_receipt.update_pr_currency_validate"],
@@ -278,11 +282,11 @@ doc_events = {
 		"on_submit":"jgb.jgb.teampro.sales_order.create_project_on_so_submit",
 		"after_insert":["jgb.utils.update_so_status","jgb.jgb.teampro.sales_order.so_amend_history"],
 		"on_update":["jgb.utils.update_status_so", "jgb.jgb.teampro.sales_order.send_agm_dm_notification"],
-		"before_cancel":"jgb.utils.restrict_order_cancel_if_linked",
+		# "before_cancel":"jgb.utils.restrict_order_cancel_if_linked",
 		"on_cancel":"jgb.utils.update_so_status_cancel",
         'before_insert': 'jgb.jgb.teampro.sales_order.set_so_series',
-        'validate': ['jgb.jgb.teampro.sales_order.validate_sow_amount',"jgb.jgb.teampro.sales_order.validate_so_mandatory","jgb.jgb.division_cost_center.apply_division_cost_center"],
-        "before_update_after_submit":"jgb.jgb.division_cost_center.apply_division_cost_center",
+        'validate': ['jgb.jgb.teampro.sales_order.validate_sow_amount',"jgb.jgb.teampro.sales_order.validate_so_mandatory","jgb.jgb.division_cost_center.apply_division_cost_center","jgb.sales_order.set_bom_items"],
+        "before_update_after_submit":["jgb.jgb.division_cost_center.apply_division_cost_center","jgb.jgb.teampro.sales_order.validate_estimation_rows_after_submit"],
         "on_update_after_submit":["jgb.jgb.teampro.sales_order.capture_so_changes", "jgb.jgb.teampro.sales_order.send_payment_terms_notification"]
 	},
 	'Lead':{
@@ -318,6 +322,7 @@ doc_events = {
 		# "on_cancel":"jgb.utils.update_status_quotation"
 	},
 	'Sales Invoice':{
+		"before_validate":"jgb.jgb.teampro.delivery_note.prorate_copied_discount",
 		"after_insert":"jgb.utils.update_si_status",
 		"on_update":"jgb.utils.update_si_status_ref",
 		"validate":["jgb.jgb.teampro.sales_invoice.set_expense_account_from_division","jgb.jgb.teampro.sales_invoice.set_income_account_from_division","jgb.jgb.teampro.sales_invoice.set_zatca_exemption_from_category","jgb.jgb.division_cost_center.apply_division_cost_center"],
@@ -328,6 +333,7 @@ doc_events = {
         
 	},
 	'Delivery Note':{
+		"before_validate":"jgb.jgb.teampro.delivery_note.prorate_copied_discount",
 		"after_insert":["jgb.utils.update_dn_status","jgb.jgb.teampro.delivery_note.enqueue_lr_update_dn"],
 		"on_submit": ["jgb.jgb.teampro.delivery_note.enqueue_lr_update_dn","jgb.jgb.teampro.delivery_note.send_dn_submission_mail","jgb.jgb.teampro.delivery_note.update_dn_so_qty","jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.create_division_reclass"],
 		"on_cancel": ["jgb.jgb.teampro.delivery_note.enqueue_lr_update_dn","jgb.utils.update_dn_status_update","jgb.jgb.teampro.delivery_note.update_dn_so_qty","jgb.jgb.doctype.division_inventory_reclassification.division_inventory_reclassification.cancel_division_reclass"],
@@ -382,9 +388,13 @@ doc_events = {
         "validate": ["jgb.jgb.teampro.asset_repair.load_repair_summary", "jgb.jgb.teampro.asset_repair.send_workflow_email"]
         
 	},
+	'Employee Advance':{
+		"before_submit": "jgb.utils.set_posting_date_on_final_approval",
+	},
 	'Expense Claim':{
         "before_insert": "jgb.jgb.teampro.expense_claim.expense_claim_before_insert",
 		"validate": "jgb.jgb.division_cost_center.apply_division_cost_center",
+		"before_submit": "jgb.utils.set_posting_date_on_final_approval",
         # "on_submit":"jgb.jgb.teampro.expense_claim.update_payment_status_submission",
         # "on_cancel":"jgb.jgb.teampro.expense_claim.update_payment_status_cancel",
     #     "on_update_after_submit":"jgb.jgb.teampro.expense_claim.on_update_expense_claim",

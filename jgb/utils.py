@@ -1181,6 +1181,25 @@ def restrict_order_cancel_if_linked(doc, method=None):
 		)
 
 
+def sync_workflow_state_on_cancel(doc, method=None):
+	"""Set workflow_state to the workflow's doc_status=2 state on cancel.
+
+	doc.cancel() skips _validate() (and therefore set_workflow_state_on_action),
+	so cancels outside apply_workflow - e.g. Cancel All Linked Documents, bulk
+	cancel, frappe.client.cancel - leave workflow_state stale. Runs on
+	before_cancel so the field is persisted in the same db_update().
+	"""
+	workflow_name = doc.meta.get_workflow()
+	if not workflow_name:
+		return
+	workflow = frappe.get_cached_doc("Workflow", workflow_name)
+	field = workflow.workflow_state_field or "workflow_state"
+	for state in workflow.states:
+		if cint(state.doc_status) == 2 and doc.get(field) != state.state:
+			doc.set(field, state.state)
+			return
+
+
 @frappe.whitelist()
 def update_so_status_cancel(doc, name):
 	doc = frappe.get_doc(json.loads(doc)) if isinstance(doc, str) else doc
@@ -2706,6 +2725,262 @@ def getstock_detail_so(item_details, company, docname):
 	return data
 
 
+@frappe.whitelist()
+def getstock_detail_po(item_details, company, docname):
+
+	import json
+	item_details = json.loads(item_details)
+	data = ''
+	data += '<h4><center><b>STOCK DETAILS</b></center></h4>'
+	data += '<div style="overflow:auto; max-height:500px; border:1px solid #d1d8dd;">'
+	data += '<table class="table table-bordered" style="min-width:1900px;">'
+	warehouses = frappe.db.get_list(
+		"Warehouse",
+		filters={"company": company,"disabled":0},
+		fields=["name"],
+		order_by="name asc"
+	)
+	warehouse_count = len(warehouses)
+	data += '<tr>'
+	data += '<th rowspan="2" style="width:4%;text-align:center;border:1px solid black;background:#75506A;color:white;">S#</th>'
+	data += '<th rowspan="2" style="width:12%;text-align:center;border:1px solid black;background:#75506A;color:white;">ITEM CODE</th>'
+	data += '<th rowspan="2" style="width:20%;text-align:center;border:1px solid black;background:#75506A;color:white;">ITEM NAME</th>'
+	data += '<th rowspan="2" style="width:7%;text-align:center;border:1px solid black;background:#75506A;color:white;">PO QTY</th>'
+	data += '<th rowspan="2" style="width:7%;text-align:center;border:1px solid black;background:#75506A;color:white;">TOTAL STOCK</th>'
+	data += '<th rowspan="2" style="width:7%;text-align:center;border:1px solid black;background:#75506A;color:white;">RESERVED QTY</th>'
+	data += '<th rowspan="2" style="width:7%;text-align:center;border:1px solid black;background:#75506A;color:white;">TOTAL RESERVED</th>'
+	data += f'<th colspan="{warehouse_count}" style="text-align:center;border:1px solid black;background:#75506A;color:white;">AVAILABLE</th>'
+
+	data += '<th colspan="2" style="text-align:center;border:1px solid black;background:#75506A;color:white;">COMPLETED</th>'
+	data += '<th colspan="2" style="text-align:center;border:1px solid black;background:#75506A;color:white;">PENDING</th>'
+
+	data += '<th rowspan="2" style="width:6%;text-align:center;border:1px solid black;background:#75506A;color:white;">TO RECEIVE</th>'
+	data += '<th rowspan="2" style="width:6%;text-align:center;border:1px solid black;background:#75506A;color:white;">TO SELL</th>'
+	data += '</tr>'
+	data += '<tr>'
+	for wh in warehouses:
+		wh_short = wh["name"].split(" - ")[0]
+		data += f'<th style="border:1px solid black;background:#75506A;color:white;text-align:center;">{wh["name"]}</th>'
+
+	data += '<th style="border:1px solid black;background:#75506A;color:white;text-align:center;">PR</th>'
+	data += '<th style="border:1px solid black;background:#75506A;color:white;text-align:center;">PI</th>'
+	data += '<th style="border:1px solid black;background:#75506A;color:white;text-align:center;">PR</th>'
+	data += '<th style="border:1px solid black;background:#75506A;color:white;text-align:center;">PI</th>'
+	data += '</tr>'
+	def calculate_item(item_code, required_qty):
+
+		total_stock = 0
+		reserved_qty = 0
+		warehouse_stock_map = {}
+
+		new_po = frappe.db.sql("""
+			select sum(poi.qty) as qty, sum(poi.received_qty) as d_qty
+			from `tabPurchase Order` po
+			left join `tabPurchase Order Item` poi on po.name = poi.parent
+			where poi.item_code = %s and po.docstatus = 1 and po.status != 'Closed'
+		""", item_code, as_dict=True)[0]
+
+		in_transit = (new_po["qty"] or 0) - (new_po["d_qty"] or 0)
+
+		new_so = frappe.db.sql("""
+			select sum(soi.qty) as qty, sum(soi.delivered_qty) as d_qty,soi.qty as so_qty
+			from `tabSales Order` so
+			left join `tabSales Order Item` soi on so.name = soi.parent
+			where soi.item_code = %s and so.docstatus = 1 and so.status != 'Closed'
+		""", item_code, as_dict=True)[0]
+		new_po_qty = frappe.db.sql("""
+			select sum(poi.qty) as qty, sum(poi.received_qty) as d_qty
+			from `tabPurchase Order` po
+			left join `tabPurchase Order Item` poi on po.name = poi.parent
+			where poi.item_code = %s
+			and po.name = %s
+		""", (item_code, docname), as_dict=True)[0]
+		total_reserved_qty = frappe.db.sql("""
+			SELECT
+				SUM(
+					CASE
+						WHEN status = 'Reserved'
+							THEN reserved_qty
+
+						WHEN status = 'Partially Reserved'
+							THEN reserved_qty
+
+						WHEN status = 'Partially Delivered'
+							THEN (reserved_qty - delivered_qty)
+
+						ELSE 0
+					END
+				) as total_reserved
+			FROM `tabStock Reservation Entry`
+			WHERE item_code = %s
+			AND docstatus != 2
+			AND status != 'Delivered'
+		""", item_code, as_dict=True)[0]["total_reserved"] or 0
+		po_qty = new_po_qty["qty"] or 0
+		to_sell = (new_so["qty"] or 0) - (new_so["d_qty"] or 0)
+
+		for wh in warehouses:
+
+			st = frappe.db.get_value(
+				"Bin",
+				{"item_code": item_code, "warehouse": wh["name"]},
+				"actual_qty"
+			) or 0
+
+			res = frappe.db.get_value(
+				"Bin",
+				{"item_code": item_code, "warehouse": wh["name"]},
+				"reserved_stock"
+			) or 0
+
+			available_stock = st - res
+
+			warehouse_stock_map[wh["name"]] = available_stock
+			total_stock += available_stock
+			reserved_qty += res
+
+		pi_qty = frappe.db.sql("""
+			SELECT SUM(qty)
+			FROM `tabPurchase Invoice Item`
+			WHERE purchase_order=%s AND item_code=%s AND docstatus IN (0,1)
+		""", (docname, item_code))[0][0] or 0
+
+		pr_qty = frappe.db.sql("""
+			SELECT SUM(qty)
+			FROM `tabPurchase Receipt Item`
+			WHERE purchase_order=%s AND item_code=%s AND docstatus IN (0,1)
+		""", (docname, item_code))[0][0] or 0
+
+		pi_pend = max(0, required_qty - pi_qty)
+		pr_pend = max(0, required_qty - pr_qty)
+
+		return {
+			"po_qty": po_qty,
+			"total_stock": total_stock,
+			"warehouse_stock_map": warehouse_stock_map,
+			"pr_count": pr_qty,
+			"pi_count": pi_qty,
+			"pr_pend": pr_pend,
+			"pi_pend": pi_pend,
+			"reserved_qty": reserved_qty,
+			"total_reserved_qty": total_reserved_qty,
+			"in_transit": in_transit,
+			"to_sell": to_sell
+		}
+
+	for idx, j in enumerate(item_details, start=1):
+
+		bundle_items = frappe.db.get_all(
+			"Product Bundle Item",
+			filters={"parent": j["item_code"]},
+			fields=["item_code", "qty"]
+		)
+
+		if not bundle_items:
+
+			result = calculate_item(j["item_code"], j["qty"])
+
+			data += '<tr>'
+			data += f'<td style="border:1px solid black;text-align:center;padding:4px;">{idx}</td>'
+			data += f'<td style="border:1px solid black;padding:4px;white-space:nowrap;">{j["item_code"]}</td>'
+			data += f'<td style="border:1px solid black;padding:4px;">{j["item_name"]}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["po_qty"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["total_stock"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["reserved_qty"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["total_reserved_qty"]:.2f}</td>'
+
+			for wh in warehouses:
+				data += f'<td style="border:1px solid black;text-align:center;">{result["warehouse_stock_map"][wh["name"]]:.2f}</td>'
+
+			data += f'<td style="border:1px solid black;text-align:center;">{result["pr_count"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["pi_count"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["pr_pend"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["pi_pend"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["in_transit"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{result["to_sell"]:.2f}</td>'
+			data += '</tr>'
+
+		else:
+
+			parent_total = 0
+			parent_wh_stock = {}
+
+			for wh in warehouses:
+
+				ratios = []
+
+				for b in bundle_items:
+					child_res = calculate_item(b["item_code"], b["qty"])
+					stock = child_res["warehouse_stock_map"][wh["name"]]
+					ratio = stock / b["qty"] if b["qty"] else 0
+					ratios.append(ratio)
+
+				min_stock = min(ratios) if ratios else 0
+				parent_wh_stock[wh["name"]] = min_stock
+				parent_total += min_stock
+
+			parent_pr = frappe.db.sql("""
+				SELECT SUM(qty)
+				FROM `tabPurchase Receipt Item`
+				WHERE purchase_order=%s AND item_code=%s AND docstatus IN (0,1)
+			""", (docname, j["item_code"]))[0][0] or 0
+
+			parent_pi = frappe.db.sql("""
+				SELECT SUM(qty)
+				FROM `tabPurchase Invoice Item`
+				WHERE purchase_order=%s AND item_code=%s AND docstatus IN (0,1)
+			""", (docname, j["item_code"]))[0][0] or 0
+			parent_calc = calculate_item(j["item_code"], j["qty"])
+			parent_po_qty=frappe.db.sql("""select sum(poi.qty) from `tabPurchase Order` po left join `tabPurchase Order Item` poi on po.name=poi.parent where poi.item_code = %s and po.name = %s and po.docstatus = 1""", (j["item_code"], docname))[0][0] or 0
+			parent_pr_pend = max(0, j["qty"] - parent_pr)
+			parent_pi_pend = max(0, j["qty"] - parent_pi)
+
+			data += '<tr style="background:#e6f2ff;font-weight:bold;">'
+			data += f'<td style="border:1px solid black;text-align:center;">{idx}</td>'
+			data += f'<td style="border:1px solid black;white-space:nowrap;">{j["item_code"]}</td>'
+			data += f'<td style="border:1px solid black;">{j["item_name"]} (Bundle)</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_po_qty:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_total:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_calc["reserved_qty"]:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_calc["total_reserved_qty"]:.2f}</td>'
+			for wh in warehouses:
+				data += f'<td style="border:1px solid black;text-align:center;">{parent_wh_stock[wh["name"]]:.2f}</td>'
+
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_pr:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_pi:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_pr_pend:.2f}</td>'
+			data += f'<td style="border:1px solid black;text-align:center;">{parent_pi_pend:.2f}</td>'
+			data += '<td style="border:1px solid black;text-align:center;">-</td>'
+			data += '<td style="border:1px solid black;text-align:center;">-</td>'
+			data += '</tr>'
+
+			for b in bundle_items:
+
+				child_result = calculate_item(b["item_code"], b["qty"])
+				item_name = frappe.db.get_value("Item", b["item_code"], "item_name")
+
+				data += '<tr style="background:#f9f9f9;">'
+				data += '<td style="border:1px solid black;"></td>'
+				data += f'<td style="border:1px solid black;padding-left:25px;white-space:nowrap;">↳ {b["item_code"]}</td>'
+				data += f'<td style="border:1px solid black;">{item_name}</td>'
+				data += f'<td style="border:1px solid black;">-</td>'
+				data += f'<td style="border:1px solid black;text-align:center;">{child_result["total_stock"]:.2f}</td>'
+				data += f'<td style="border:1px solid black;text-align:center;">{child_result["reserved_qty"]:.2f}</td>'
+
+				data += f'<td style="border:1px solid black;text-align:center;">{child_result["total_reserved_qty"]:.2f}</td>'
+				for wh in warehouses:
+					data += f'<td style="border:1px solid black;text-align:center;">{child_result["warehouse_stock_map"][wh["name"]]:.2f}</td>'
+
+				data += '<td colspan="4" style="border:1px solid black;text-align:center;">-</td>'
+				data += f'<td style="border:1px solid black;text-align:center;">{child_result["in_transit"]:.2f}</td>'
+				data += f'<td style="border:1px solid black;text-align:center;">{child_result["to_sell"]:.2f}</td>'
+				data += '</tr>'
+
+	data += '</table></div>'
+
+	return data
+
+
 
 from jgb.jgb.doctype.accounts_report_dashboard.aging_report_summary_sales_person import accounts_aging
 @frappe.whitelist()
@@ -2791,3 +3066,7 @@ def ageing_report_summary_sales_person(doc):
 		frappe.log_error(frappe.get_traceback(), "Ageing Report Error")
 		frappe.throw(f"Report Error: {str(e)}")
 
+
+def set_posting_date_on_final_approval(doc, method=None):
+	if doc.get("workflow_state") == "Approved":
+		doc.posting_date = nowdate()

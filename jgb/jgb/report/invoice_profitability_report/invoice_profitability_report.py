@@ -33,6 +33,7 @@ def execute(filters=None):
 						"sales_invoice": doc.name,
 						"posting_date": doc.posting_date,
 						"customer": doc.customer,
+						"division": doc.custom_division,
 						"item": row["item"],
 						"so_qty": row["so_qty"],
 						"inv_qty": row["inv_qty"],
@@ -51,6 +52,7 @@ def execute(filters=None):
 					"posting_date": doc.posting_date,
 					"customer": doc.customer,
 					"customer_name": doc.customer_name,
+					"division": doc.custom_division,
 					"project": doc.project,
 					"grand_total": flt(doc.base_grand_total),
 					"so_qty": t.so_qty,
@@ -107,6 +109,15 @@ def get_invoices(filters):
 		conditions += " and customer = %(customer)s"
 	if filters.get("project"):
 		conditions += " and project = %(project)s"
+	if filters.get("division"):
+		conditions += " and custom_division = %(division)s"
+
+	# hide fully-returned invoices and their credit notes
+	returned = get_fully_returned(filters.get("company"))
+	if returned:
+		filters["fully_returned"] = list(returned)
+		conditions += " and name not in %(fully_returned)s"
+		conditions += " and not (is_return = 1 and return_against in %(fully_returned)s)"
 
 	return frappe.db.sql_list(
 		"""
@@ -116,6 +127,35 @@ def get_invoices(filters):
 		order by posting_date, name
 		""".format(conditions=conditions),
 		filters,
+	)
+
+
+def get_fully_returned(company):
+	"""Submitted invoices (not returns) whose every item is covered by
+	submitted credit notes against them — i.e. completely returned."""
+	return set(
+		frappe.db.sql_list(
+			"""
+			SELECT o.name
+			FROM `tabSales Invoice` o
+			WHERE o.docstatus = 1 AND IFNULL(o.is_return, 0) = 0
+				AND o.company = %(company)s
+				AND NOT EXISTS (
+					SELECT 1
+					FROM `tabSales Invoice Item` oi
+					WHERE oi.parent = o.name
+						AND oi.qty > IFNULL((
+							SELECT SUM(-ri.qty)
+							FROM `tabSales Invoice Item` ri
+							JOIN `tabSales Invoice` r ON r.name = ri.parent
+							WHERE r.docstatus = 1 AND r.is_return = 1
+								AND r.return_against = o.name
+								AND ri.item_code = oi.item_code
+						), 0)
+				)
+			""",
+			{"company": company},
+		)
 	)
 
 
@@ -139,6 +179,13 @@ def get_columns(show_items):
 			"fieldname": "customer",
 			"fieldtype": "Link",
 			"options": "Customer",
+			"width": 120,
+		},
+		{
+			"label": _("Division"),
+			"fieldname": "division",
+			"fieldtype": "Link",
+			"options": "Division",
 			"width": 120,
 		},
 	]

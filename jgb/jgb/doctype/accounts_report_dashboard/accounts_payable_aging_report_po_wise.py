@@ -228,7 +228,7 @@ def get_data(args):
 
 	po_list = frappe.db.sql(
 		"""
-		SELECT name, transaction_date, supplier, supplier_name, title, custom_division, grand_total
+		SELECT name, transaction_date, supplier, supplier_name, title, custom_division, base_grand_total
 		FROM `tabPurchase Order`
 		WHERE {0}
 		ORDER BY supplier, transaction_date
@@ -244,21 +244,19 @@ def get_data(args):
 
 	if po_names:
 		invoice_query = """
-			SELECT pii.purchase_order, pi.name, pi.grand_total, pi.is_return, pi.bill_no
+			SELECT pii.purchase_order, pi.name, pi.base_grand_total, pi.is_return, pi.bill_no,
+				SUM(ABS(pii.base_amount)) AS po_share
 			FROM `tabPurchase Invoice` pi
 			INNER JOIN `tabPurchase Invoice Item` pii ON pii.parent = pi.name
-			WHERE (
+			WHERE pii.purchase_order IN %s AND pi.docstatus = 1
 		"""
-		if frappe.db.has_column("Purchase Invoice", "purchase_order"):
-			invoice_query += "pii.purchase_order IN %s OR pi.purchase_order IN %s) AND pi.docstatus = 1"
-			invoice_params = [tuple(po_names), tuple(po_names)]
-		else:
-			invoice_query += "pii.purchase_order IN %s) AND pi.docstatus = 1"
-			invoice_params = [tuple(po_names)]
+		invoice_params = [tuple(po_names)]
 
 		if account:
 			invoice_query += " AND pi.credit_to = %s"
 			invoice_params.append(account)
+
+		invoice_query += " GROUP BY pii.purchase_order, pi.name"
 
 		invoice_list = frappe.db.sql(invoice_query, tuple(invoice_params), as_dict=True)
 
@@ -302,7 +300,7 @@ def get_data(args):
 
 		standalone_list = frappe.db.sql(
 			"""
-			SELECT pi.name, pi.supplier, pi.supplier_name, pi.posting_date, pi.bill_no, pi.grand_total, pi.is_return
+			SELECT pi.name, pi.supplier, pi.supplier_name, pi.posting_date, pi.bill_no, pi.base_grand_total, pi.is_return
 			FROM `tabPurchase Invoice` pi
 			WHERE {0} {1}
 			ORDER BY pi.supplier, pi.posting_date
@@ -312,6 +310,17 @@ def get_data(args):
 		)
 		for pi in standalone_list:
 			all_invoice_names.add(pi.name)
+
+	inv_item_totals = {}
+	if all_invoice_names:
+		for r in frappe.db.sql(
+			"""
+			SELECT parent, SUM(ABS(base_amount)) FROM `tabPurchase Invoice Item`
+			WHERE parent IN %s GROUP BY parent
+			""",
+			(tuple(all_invoice_names),),
+		):
+			inv_item_totals[r[0]] = flt(r[1])
 
 	payment_map = defaultdict(float)
 	if all_invoice_names:
@@ -353,14 +362,16 @@ def get_data(args):
 		inv_paid = 0.0
 
 		for inv in invs:
+			total = inv_item_totals.get(inv.name)
+			share = flt(inv.po_share) / total if total else 1.0
 			if inv.is_return:
-				returns += abs(flt(inv.grand_total))
+				returns += abs(flt(inv.base_grand_total)) * share
 			else:
-				inv_paid += payment_map.get(inv.name, 0.0)
+				inv_paid += payment_map.get(inv.name, 0.0) * share
 
 		po_paid = po_payment_map.get(po.name, 0.0)
 		paid = inv_paid + po_paid
-		debit = flt(po.grand_total)
+		debit = flt(po.base_grand_total)
 		balance = debit - paid - returns
 		age = date_diff(today(), po.transaction_date) if po.transaction_date else 0
 
@@ -387,8 +398,8 @@ def get_data(args):
 		})
 
 	for pi in standalone_list:
-		debit = flt(pi.grand_total) if not pi.is_return else 0.0
-		returns = abs(flt(pi.grand_total)) if pi.is_return else 0.0
+		debit = flt(pi.base_grand_total) if not pi.is_return else 0.0
+		returns = abs(flt(pi.base_grand_total)) if pi.is_return else 0.0
 		paid = payment_map.get(pi.name, 0.0)
 		balance = debit - paid - returns
 		age = date_diff(today(), pi.posting_date) if pi.posting_date else 0
@@ -473,7 +484,7 @@ def get_data(args):
 	if target_currency and target_currency != base_currency:
 		exchange_rate = _get_exchange_rate(base_currency, target_currency)
 		if exchange_rate and exchange_rate != 1:
-			# Amount columns: 5(Credit), 6(Received), 7(CreditNote), 8(Outstanding)
+			# Amount columns: 5(Debit), 6(Paid), 7(Return), 8(Balance)
 			for row in data:
 				if isinstance(row, list):
 					for idx in [5, 6, 7, 8]:

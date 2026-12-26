@@ -222,7 +222,7 @@ class LogisticsRequest(Document):
                     "amount":self.quoted_amount_sar
                 })
             
-        if self.has_value_changed("workflow_state") and self.workflow_state == "Closed" and self.logistic_type=='Import':
+        if self.has_value_changed("workflow_state") and self.workflow_state == "Closed" and self.logistic_type in ('Import', 'Local Purchase'):
             if not self.lr_status_details:
                 frappe.throw("Kindly create PR before moved to closed.")
             if self.lr_status_details:

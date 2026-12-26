@@ -237,7 +237,7 @@ frappe.ui.form.on('Logistics Request', {
 				dialog.show();
 			});
 		}
-		if ((frm.doc.workflow_state === "Draft" || frm.doc.workflow_state === "Arrived") && !frm.is_new()) {
+		if ((frm.doc.workflow_state === "Draft" || frm.doc.workflow_state === "Arrived" || frm.doc.workflow_state === "Billing") && !frm.is_new()) {
 			frm.add_custom_button(__("Connect Purchase Receipt"), function () {
 				let dialog = new frappe.ui.Dialog({
 					title: __("Connect Existing Purchase Receipt"),
@@ -282,7 +282,7 @@ frappe.ui.form.on('Logistics Request', {
 				dialog.show();
 			});
 		}
-		if (frm.doc.workflow_state === "Completed" && frm.doc.additional == 0) {
+		if ((frm.doc.workflow_state === "Completed" || frm.doc.workflow_state === "Billing") && frm.doc.additional == 0) {
 
 			frm.add_custom_button(__('Create Additional Payment'), async function () {
 
@@ -419,7 +419,7 @@ frappe.ui.form.on('Logistics Request', {
 				}).addClass("btn-danger");
 			}
 		}
-		if ((frm.doc.workflow_state === 'Arrived' && frm.doc.logistic_type == 'Import')) {
+		if (((frm.doc.workflow_state === 'Arrived' || frm.doc.workflow_state === 'Billing') && (frm.doc.logistic_type == 'Import' || frm.doc.logistic_type == 'Local Purchase'))) {
 			frappe.call({
 				method: 'jgb.jgb.doctype.logistics_request.logistics_request.get_pr_conversion_status',
 				args: { name: frm.doc.name },
@@ -567,7 +567,7 @@ frappe.ui.form.on('Logistics Request', {
 				}
 			});
 		}
-		if ((frm.doc.workflow_state === 'Arrived' || frm.doc.workflow_state === 'Closed') && frm.doc.logistic_type == 'Import') {
+		if ((frm.doc.workflow_state === 'Arrived' || frm.doc.workflow_state === 'Billing' || frm.doc.workflow_state === 'Closed') && (frm.doc.logistic_type == 'Import' || frm.doc.logistic_type == 'Local Purchase')) {
 			frappe.call({
 				method: 'frappe.client.get_list',
 				args: {
@@ -798,7 +798,7 @@ frappe.ui.form.on('Logistics Request', {
 					frm.refresh_field('support_documents')
 				})
 			}
-			if (frm.doc.logistic_type == 'Import' && frm.doc.cargo_type != "Sea") {
+			if ((frm.doc.logistic_type == 'Import' || frm.doc.logistic_type == 'Local Purchase') && frm.doc.cargo_type != "Sea") {
 				var data = [{ 'title': 'Commercial Invoice' },
 				{ 'title': 'Packing List' },
 				{ 'title': 'MTC / MTR Report' },
@@ -863,7 +863,7 @@ frappe.ui.form.on('Logistics Request', {
 
 		if (frm.doc.logistic_type === 'Export') {
 			frm.set_value('po_so', 'Sales Invoice');
-		} else if (frm.doc.logistic_type === 'Import') {
+		} else if (frm.doc.logistic_type === 'Import' || frm.doc.logistic_type === 'Local Purchase') {
 			frm.set_value('po_so', 'Purchase Order');
 		} else if (frm.doc.logistic_type === 'Local Delivery') {
 			frm.set_value('po_so', 'Delivery Note');
@@ -1117,7 +1117,7 @@ frappe.ui.form.on('Logistics Request', {
 					frm.refresh_field('support_documents')
 				})
 			}
-			if (frm.doc.logistic_type == 'Import' && frm.doc.cargo_type == "Sea" && frm.doc.cargo_type == "Air") {
+			if ((frm.doc.logistic_type == 'Import' || frm.doc.logistic_type == 'Local Purchase') && frm.doc.cargo_type == "Sea" && frm.doc.cargo_type == "Air") {
 				var data = [{ 'title': 'Commercial Invoice' },
 				{ 'title': 'Packing List' },
 				{ 'title': 'MTC / MTR Report' },
@@ -1446,7 +1446,7 @@ frappe.ui.form.on('Additional Payment', {
 						frappe.model.set_value(cdt, cdn, "purchase_invoice", r.message)
 						frappe.model.set_value(cdt, cdn, "status", "Draft")
 						//  frm.save();
-						frm.save('Update');
+						frm.save(frm.doc.docstatus === 1 ? 'Update' : 'Save');
 						frappe.msgprint("Purchase Invoice created Successfully");
 					}
 				}

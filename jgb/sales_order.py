@@ -2,7 +2,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, nowdate, strip_html
+from frappe.utils import add_days, cint, flt, nowdate, strip_html
 
 from erpnext.manufacturing.doctype.production_plan.production_plan import (
 	get_items_for_material_requests,
@@ -10,6 +10,68 @@ from erpnext.manufacturing.doctype.production_plan.production_plan import (
 from erpnext.selling.doctype.sales_order.sales_order import (
 	make_purchase_order as erpnext_make_purchase_order,
 )
+
+
+def set_bom_items(doc, method=None):
+	"""Explode each SO line's BOM into the read-only custom_bom_items table.
+
+	Uses the row's bom_no when picked, else the item's default BOM, and fills
+	the row's bom_no so downstream Work Order / MR creation picks it up too.
+	"""
+	doc.set("custom_bom_items", [])
+	for item in doc.items:
+		bom_no = item.bom_no or frappe.get_cached_value("Item", item.item_code, "default_bom")
+		if not bom_no:
+			continue
+		item.bom_no = bom_no
+		bom = frappe.get_cached_doc("BOM", bom_no)
+		for bi in bom.items:
+			# ponytail: one level like Packed Item; switch to bom.exploded_items for multi-level
+			qty = flt(bi.qty) * flt(item.qty) / flt(bom.quantity or 1)
+			doc.append(
+				"custom_bom_items",
+				{
+					"sales_order_item": item.name,
+					"fg_item": item.item_code,
+					"bom_no": bom_no,
+					"item_code": bi.item_code,
+					"item_name": bi.item_name,
+					"qty": qty,
+					"uom": bi.uom,
+					"rate": bi.rate,
+					"amount": flt(qty * bi.rate),
+				},
+			)
+
+
+def create_bom_item_fields():
+	"""Add the BOM Items section/table to Sales Order (idempotent)."""
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+
+	create_custom_fields(
+		{
+			"Sales Order": [
+				dict(
+					fieldname="custom_bom_items_section",
+					label="BOM Items",
+					fieldtype="Section Break",
+					insert_after="packed_items",
+					collapsible=1,
+					depends_on="custom_bom_items",
+					collapsible_depends_on="custom_bom_items",
+				),
+				dict(
+					fieldname="custom_bom_items",
+					label="BOM Items",
+					fieldtype="Table",
+					options="Sales Order BOM Item",
+					insert_after="custom_bom_items_section",
+					depends_on="custom_bom_items",
+					read_only=1,
+				),
+			]
+		}
+	)
 
 
 def set_item_order_as_per_source(source, target):

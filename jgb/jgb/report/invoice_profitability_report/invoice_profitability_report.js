@@ -44,6 +44,12 @@ frappe.query_reports["Invoice Profitability Report"] = {
 			options: "Project",
 		},
 		{
+			fieldname: "division",
+			label: __("Division"),
+			fieldtype: "Link",
+			options: "Division",
+		},
+		{
 			fieldname: "show_item_detail",
 			label: __("Show Item Detail"),
 			fieldtype: "Check",

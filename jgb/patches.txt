@@ -11,3 +11,5 @@ jgb.patches.add_attendance_dashboard_workspace
 jgb.patches.setup_general_payment_request_workflow
 jgb.patches.add_delivery_charges_account
 jgb.patches.create_asset_prepayment_fields
+jgb.patches.create_asset_custodian_name_field
+jgb.patches.create_so_bom_item_fields
